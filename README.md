@@ -19,6 +19,26 @@ For events, please visit [vllm.ai/events](https://vllm.ai/events) to join us.
 
 ---
 
+## Usage
+
+Add these following flags when starting a service.
+```
+--enable-tokenizer-info-endpoint \
+--enable-tokenizer-update-endpoint \
+--api-server-count 1 
+```
+
+Send the following request to update tokenizer.
+```
+requests.post(
+    f"{base_url}/update_tokenizer",
+    headers={"Authorization": f"Bearer {api_key}"},
+    json={"tokenizer_path": abs_path}
+)
+```
+
+---
+
 ## About
 
 vLLM is a fast and easy-to-use library for LLM inference and serving.
