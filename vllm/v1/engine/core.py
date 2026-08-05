@@ -617,8 +617,8 @@ class EngineCore:
           clear caches, then complete the returned Future.
         - ``wait``: Set PAUSED_NEW (queue adds, keep stepping); when drained,
           optionally clear caches, then complete the returned Future.
-        - ``keep``: Set PAUSED_ALL; return a Future that completes when the
-          output queue is empty.
+        - ``keep``: Set PAUSED_ALL and return at the current engine-step
+          boundary. All request and KV-cache state is retained for resume.
         """
         if mode not in ("keep", "abort", "wait"):
             raise ValueError(f"Invalid pause mode: {mode}")
@@ -642,6 +642,30 @@ class EngineCore:
     def is_scheduler_paused(self) -> bool:
         """Return whether the scheduler is in any pause state."""
         return self.scheduler.pause_state != PauseState.UNPAUSED
+
+    def freeze_scheduler_for_tokenizer_update(self) -> int:
+        """Freeze all scheduling and return the previous pause state.
+
+        This is a single engine-core operation so an update cannot race between
+        checking the current state and entering ``PAUSED_ALL``. Utility calls
+        are handled between engine steps, hence no model execution is in flight
+        when the new state is acknowledged.
+        """
+        previous_state = self.scheduler.pause_state
+        self.scheduler.set_pause_state(PauseState.PAUSED_ALL)
+        logger.info(
+            "Froze scheduler for tokenizer update (previous state: %s)",
+            previous_state.name,
+        )
+        return int(previous_state)
+
+    def restore_scheduler_after_tokenizer_update(self, previous_state: int) -> None:
+        """Restore the scheduler state saved by a tokenizer update freeze."""
+        self.scheduler.set_pause_state(PauseState(previous_state))
+        logger.info(
+            "Restored scheduler after tokenizer update (state: %s)",
+            PauseState(previous_state).name,
+        )
 
     def sleep(self, level: int = 1, mode: PauseMode = "abort") -> None | Future:
         """Put the engine to sleep at the specified level.
@@ -1536,8 +1560,8 @@ class EngineCoreProc(EngineCore):
           clear caches, then complete the returned Future.
         - ``wait``: Set PAUSED_NEW (queue adds, keep stepping); when drained,
           optionally clear caches, then complete the returned Future.
-        - ``keep``: Set PAUSED_ALL; return a Future that completes when the
-          output queue is empty.
+        - ``keep``: Set PAUSED_ALL and return at the current engine-step
+          boundary. All request and KV-cache state is retained for resume.
         """
         if mode not in ("keep", "abort", "wait"):
             raise ValueError(f"Invalid pause mode: {mode}")
@@ -1555,6 +1579,12 @@ class EngineCoreProc(EngineCore):
 
         pause_state = PauseState.PAUSED_ALL if mode == "keep" else PauseState.PAUSED_NEW
         self.scheduler.set_pause_state(pause_state)
+        if mode == "keep":
+            # Utility calls are handled between engine steps, so no model
+            # execution is in flight here. Acknowledge the freeze immediately;
+            # waiting for has_work() would deadlock because retained requests
+            # deliberately remain unfinished while PAUSED_ALL.
+            return None
         if not self.has_work():
             if clear_cache:
                 self._reset_caches()

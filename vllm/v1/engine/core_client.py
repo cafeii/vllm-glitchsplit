@@ -1068,6 +1068,18 @@ class AsyncMPClient(MPClient):
     ) -> None:
         await self.call_utility_async("pause_scheduler", mode, clear_cache)
 
+    async def freeze_scheduler_for_tokenizer_update_async(self) -> int:
+        return await self.call_utility_async(
+            "freeze_scheduler_for_tokenizer_update"
+        )
+
+    async def restore_scheduler_after_tokenizer_update_async(
+        self, previous_state: int
+    ) -> None:
+        await self.call_utility_async(
+            "restore_scheduler_after_tokenizer_update", previous_state
+        )
+
     async def resume_scheduler_async(self) -> None:
         await self.call_utility_async("resume_scheduler")
 

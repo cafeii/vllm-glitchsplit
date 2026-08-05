@@ -2,6 +2,13 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """vLLM: a high-throughput and memory-efficient inference engine for LLMs"""
 
+import os
+
+# A Python-only source checkout can reuse the binary extensions from a matching
+# installed wheel. Keep source modules first so local Python changes still win.
+if _precompiled_package_path := os.getenv("GLITCHSPLIT_VLLM_BINARY_PATH"):
+    __path__.append(_precompiled_package_path)
+
 # The version.py should be independent library, and we always import the
 # version library first.  Such assumption is critical for some customization.
 from .version import __version__, __version_tuple__  # isort:skip

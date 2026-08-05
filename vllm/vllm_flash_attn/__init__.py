@@ -6,6 +6,9 @@ import os
 import sys
 import types
 
+if _precompiled_package_path := os.getenv("GLITCHSPLIT_VLLM_BINARY_PATH"):
+    __path__.append(os.path.join(_precompiled_package_path, "vllm_flash_attn"))
+
 # In symlink mode (VLLM_FLASH_ATTN_SRC_DIR), cute/ is a symlink to the real
 # source tree and its files use `flash_attn.cute.*` imports (not rewritten).
 # Register a virtual `flash_attn` package so those imports resolve.

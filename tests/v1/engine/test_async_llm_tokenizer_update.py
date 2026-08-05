@@ -7,7 +7,45 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from vllm.v1.core.sched.interface import PauseState
 from vllm.v1.engine.async_llm import AsyncLLM
+from vllm.v1.engine.core import EngineCoreProc
+
+
+def test_keep_pause_acknowledges_frozen_requests_without_waiting_for_idle():
+    engine_core = EngineCoreProc.__new__(EngineCoreProc)
+    engine_core.scheduler = MagicMock()
+    engine_core.has_work = MagicMock(return_value=True)
+    engine_core._idle_state_callbacks = []
+
+    result = EngineCoreProc.pause_scheduler(
+        engine_core, mode="keep", clear_cache=False
+    )
+
+    assert result is None
+    engine_core.scheduler.set_pause_state.assert_called_once_with(
+        PauseState.PAUSED_ALL
+    )
+    assert engine_core._idle_state_callbacks == []
+
+
+def test_tokenizer_update_freeze_restores_prior_pause_state():
+    engine_core = EngineCoreProc.__new__(EngineCoreProc)
+    engine_core.scheduler = MagicMock()
+    engine_core.scheduler.pause_state = PauseState.PAUSED_NEW
+
+    previous_state = engine_core.freeze_scheduler_for_tokenizer_update()
+
+    assert previous_state == int(PauseState.PAUSED_NEW)
+    engine_core.scheduler.set_pause_state.assert_called_once_with(
+        PauseState.PAUSED_ALL
+    )
+
+    engine_core.scheduler.set_pause_state.reset_mock()
+    engine_core.restore_scheduler_after_tokenizer_update(previous_state)
+    engine_core.scheduler.set_pause_state.assert_called_once_with(
+        PauseState.PAUSED_NEW
+    )
 
 
 @pytest.mark.asyncio
@@ -21,10 +59,11 @@ async def test_update_tokenizer_refreshes_frontend_and_engine(
     engine.output_processor = MagicMock()
     engine.engine_core = MagicMock()
     engine.engine_core.update_tokenizer_async = AsyncMock()
+    engine.engine_core.freeze_scheduler_for_tokenizer_update_async = AsyncMock(
+        return_value=int(PauseState.UNPAUSED)
+    )
+    engine.engine_core.restore_scheduler_after_tokenizer_update_async = AsyncMock()
     engine._tokenizer_update_lock = asyncio.Lock()
-    engine.is_paused = AsyncMock(return_value=False)
-    engine.pause_generation = AsyncMock()
-    engine.resume_generation = AsyncMock()
 
     tokenizer = MagicMock()
     clear_tokenizer_caches = MagicMock()
@@ -41,9 +80,10 @@ async def test_update_tokenizer_refreshes_frontend_and_engine(
 
     assert result is tokenizer
     clear_tokenizer_caches.assert_called_once_with()
-    engine.pause_generation.assert_awaited_once_with(
-        mode="wait", clear_cache=False
-    )
+    freeze = engine.engine_core.freeze_scheduler_for_tokenizer_update_async
+    restore = engine.engine_core.restore_scheduler_after_tokenizer_update_async
+    freeze.assert_awaited_once_with()
+    restore.assert_awaited_once_with(int(PauseState.UNPAUSED))
     engine.engine_core.update_tokenizer_async.assert_awaited_once_with(
         "new-tokenizer"
     )
@@ -53,7 +93,6 @@ async def test_update_tokenizer_refreshes_frontend_and_engine(
     )
     engine.renderer.update_tokenizer.assert_called_once_with(tokenizer)
     engine.output_processor.update_tokenizer.assert_called_once_with(tokenizer)
-    engine.resume_generation.assert_awaited_once_with()
 
 
 @pytest.mark.asyncio
@@ -67,10 +106,11 @@ async def test_update_tokenizer_preserves_existing_pause_state(
     engine.output_processor = MagicMock()
     engine.engine_core = MagicMock()
     engine.engine_core.update_tokenizer_async = AsyncMock()
+    engine.engine_core.freeze_scheduler_for_tokenizer_update_async = AsyncMock(
+        return_value=int(PauseState.PAUSED_ALL)
+    )
+    engine.engine_core.restore_scheduler_after_tokenizer_update_async = AsyncMock()
     engine._tokenizer_update_lock = asyncio.Lock()
-    engine.is_paused = AsyncMock(return_value=True)
-    engine.pause_generation = AsyncMock()
-    engine.resume_generation = AsyncMock()
 
     tokenizer = MagicMock()
     monkeypatch.setattr(
@@ -84,5 +124,7 @@ async def test_update_tokenizer_preserves_existing_pause_state(
 
     await AsyncLLM.update_tokenizer(engine, "new-tokenizer")
 
-    engine.pause_generation.assert_not_awaited()
-    engine.resume_generation.assert_not_awaited()
+    freeze = engine.engine_core.freeze_scheduler_for_tokenizer_update_async
+    restore = engine.engine_core.restore_scheduler_after_tokenizer_update_async
+    freeze.assert_awaited_once_with()
+    restore.assert_awaited_once_with(int(PauseState.PAUSED_ALL))

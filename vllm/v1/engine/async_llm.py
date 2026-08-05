@@ -871,10 +871,21 @@ class AsyncLLM(EngineClient):
         return self.renderer.get_tokenizer()
 
     async def update_tokenizer(self, tokenizer_path: str) -> TokenizerLike:
+        """Replace the tokenizer while freezing all generation in place.
+
+        Running requests retain their request and KV-cache state, requests that
+        arrive during the update remain queued, and both resume after the new
+        tokenizer has been propagated. Model weights and caches are untouched.
+        """
         async with self._tokenizer_update_lock:
-            was_paused = await self.is_paused()
-            if not was_paused:
-                await self.pause_generation(mode="wait", clear_cache=False)
+            logger.info(
+                "Tokenizer update requested for '%s'; freezing all generation",
+                tokenizer_path,
+            )
+            previous_pause_state = (
+                await self.engine_core.freeze_scheduler_for_tokenizer_update_async()
+            )
+            logger.info("All generation frozen for tokenizer update")
 
             try:
                 clear_tokenizer_caches()
@@ -898,8 +909,10 @@ class AsyncLLM(EngineClient):
                 logger.info("Updated frontend tokenizer to '%s'", tokenizer_path)
                 return tokenizer
             finally:
-                if not was_paused:
-                    await self.resume_generation()
+                await self.engine_core.restore_scheduler_after_tokenizer_update_async(
+                    previous_pause_state
+                )
+                logger.info("Generation restored after tokenizer update")
 
     async def is_tracing_enabled(self) -> bool:
         return self.observability_config.otlp_traces_endpoint is not None
